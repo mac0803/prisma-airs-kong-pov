@@ -1,0 +1,129 @@
+# Kong Konnect Declarative State — decK v3 format
+#
+# Template file: all secrets are environment variable references resolved by
+# deploy_pov.sh at sync time.  Do NOT replace placeholders manually and commit.
+#
+# Sync:    bash deploy_pov.sh --skip-docker --skip-github
+# Diff:    deck diff --state konnect-state.yaml --konnect-token $KONNECT_TOKEN \
+#               --konnect-control-plane-name $KONNECT_CP_NAME
+#
+# Env vars consumed by this file (resolved by deploy_pov.sh envsubst):
+#   KONNECT_CP_NAME, AIRS_API_KEY, AIRS_PROFILE_NAME,
+#   GCP_PROJECT_ID, GCP_LOCATION_ID
+#
+# Special placeholder resolved by deploy_pov.sh Python substitution:
+#   __GCP_SA_JSON__  →  compact, escaped GCP service-account JSON from GCP_SA_JSON_PATH
+
+_format_version: "3.0"
+_konnect:
+  control_plane_name: ${KONNECT_CP_NAME}
+
+# ─── Global plugin: Prisma AIRS guardrail (ai-custom-guardrail / request-callout) ──
+# This global plugin scans ALL traffic through the gateway.
+# The custom prisma-airs-intercept plugin below operates at the service level.
+plugins:
+- name: ai-custom-guardrail
+  instance_name: Prisma-AIRS-Global
+  enabled: false          # Enable once you have validated per-service scanning
+  protocols: [grpc, grpcs, http, https]
+  tags: [prisma-airs, global]
+  config:
+    guarding_mode: BOTH   # Scan both request (prompt) and response
+    ssl_verify: false
+    stop_on_error: true
+    text_source: concatenate_all_content
+    timeout: 10000
+    response_buffer_size: 100
+    request:
+      url: ${AIRS_API_ENDPOINT:-https://service.api.aisecurity.paloaltonetworks.com/v1/scan/sync/request}
+      auth:
+        location: header
+        name: x-api-key
+        value: ${AIRS_API_KEY}
+      headers:
+        Content-Type: application/json
+      body:
+        ai_profile_name: ${AIRS_PROFILE_NAME}
+        input: $(content)
+    response:
+      block: $(resp.action == "block")
+      block_message: '"Blocked by Prisma AIRS: Security violation detected."'
+    metrics:
+      block_reason: $(resp.verdict)
+      block_detail: $(resp.details)
+      masked: $(resp.masked)
+
+# ─── Services ─────────────────────────────────────────────────────────────────
+
+services:
+
+# ── 1. Vertex AI / Gemini 2.5 Pro (default corporate LLM route) ───────────────
+#
+# Route:  POST /llm/v1/chat
+# Auth:   GCP Service Account ADC (GOOGLE_APPLICATION_CREDENTIALS in container)
+# Scan:   Prisma AIRS intercept on both prompt (access) and response phases
+#
+- name: vertex-ai-gemini
+  host: ${GCP_LOCATION_ID:-us-central1}-aiplatform.googleapis.com
+  port: 443
+  protocol: https
+  connect_timeout: 60000
+  read_timeout: 60000
+  write_timeout: 60000
+  enabled: true
+  tags: [llm, gemini, vertex-ai, prisma-airs]
+  routes:
+  - name: gemini-chat
+    paths:
+    - /llm/v1/chat
+    methods: [POST]
+    protocols: [http, https]
+    strip_path: false
+    tags: [llm, gemini]
+
+  plugins:
+
+  # ai-proxy: normalises the OpenAI-compatible request format and routes to Vertex AI
+  - name: ai-proxy
+    enabled: true
+    tags: [llm, gemini, ai-proxy]
+    config:
+      route_type: llm/v1/chat
+      model:
+        provider: gemini
+        name: gemini-2.5-pro
+        options:
+          gemini:
+            api_endpoint: ${GCP_LOCATION_ID:-us-central1}-aiplatform.googleapis.com
+            project_id: ${GCP_PROJECT_ID}
+            location_id: ${GCP_LOCATION_ID:-us-central1}
+      auth:
+        gcp_use_service_account: true
+        # __GCP_SA_JSON__ is replaced by deploy_pov.sh with the compact JSON from GCP_SA_JSON_PATH
+        gcp_service_account_json: '__GCP_SA_JSON__'
+
+  # prisma-airs-intercept: custom Lua plugin — scans prompt (access) + response phases
+  - name: prisma-airs-intercept
+    enabled: true
+    tags: [prisma-airs, llm]
+    config:
+      api_key: ${AIRS_API_KEY}
+      profile_name: ${AIRS_PROFILE_NAME}
+      app_name: kong-vertex-ai
+      api_endpoint: ${AIRS_API_ENDPOINT:-https://service.api.aisecurity.paloaltonetworks.com/v1/scan/sync/request}
+      ssl_verify: false
+      timeout_ms: 10000
+      debug: false
+
+# ── 2. Demo service: Kong Air Flights API (non-LLM baseline) ──────────────────
+- name: Kong-Air-Flights-API
+  host: api.kong-air.com
+  port: 443
+  protocol: https
+  path: /flights
+  connect_timeout: 60000
+  read_timeout: 60000
+  write_timeout: 60000
+  retries: 5
+  enabled: true
+  tags: [demo, kong-air]

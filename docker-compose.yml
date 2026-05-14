@@ -1,0 +1,68 @@
+# Kong Konnect Data Plane — Hybrid Mode
+#
+# The Control Plane lives in Konnect SaaS. This container is the local DP only.
+# Config is pushed from the CP over mTLS — no local database needed.
+#
+# Prerequisites:
+#   1. certs/cluster.crt and certs/cluster.key (download from Konnect portal)
+#   2. certs/prisma-airs-kong-sa.json (GCP service account key — do NOT commit)
+#   3. .env populated from .env.example
+#   4. GHCR image relay completed (relay/push-to-ghcr.sh + relay/wsl-login.sh)
+#
+# Start:   docker compose --env-file .env up -d
+# Stop:    docker compose --env-file .env down
+# Logs:    docker compose logs -f kong-dp
+
+networks:
+  kong-net:
+    driver: bridge
+
+services:
+  kong-dp:
+    container_name: kong-dp
+    image: "ghcr.io/${GHCR_USER}/kong-gateway:${KONG_VERSION:-3.14.0.2}"
+    restart: unless-stopped
+    networks:
+      - kong-net
+    environment:
+      KONG_ROLE: data_plane
+      KONG_DATABASE: "off"
+      KONG_VITALS: "off"
+
+      # ── mTLS to Konnect CP ──────────────────────────────────────────────────
+      KONG_CLUSTER_MTLS: pki
+      KONG_CLUSTER_CONTROL_PLANE: "${KONNECT_CP_ENDPOINT}"
+      KONG_CLUSTER_SERVER_NAME: "${KONNECT_CP_SERVER_NAME}"
+      KONG_CLUSTER_TELEMETRY_ENDPOINT: "${KONNECT_TP_ENDPOINT}"
+      KONG_CLUSTER_TELEMETRY_SERVER_NAME: "${KONNECT_TP_SERVER_NAME}"
+      KONG_CLUSTER_CERT: /certs/cluster.crt
+      KONG_CLUSTER_CERT_KEY: /certs/cluster.key
+      KONG_LUA_SSL_TRUSTED_CERTIFICATE: system
+      KONG_TLS_CERTIFICATE_VERIFY: "off"
+
+      # ── Konnect mode ────────────────────────────────────────────────────────
+      KONG_KONNECT_MODE: "on"
+      KONG_ROUTER_FLAVOR: expressions
+
+      # ── Plugins ─────────────────────────────────────────────────────────────
+      # prisma-airs-intercept is loaded from the volume-mounted custom plugin
+      KONG_PLUGINS: "bundled,prisma-airs-intercept"
+
+      # ── GCP auth for Vertex AI / Gemini ────────────────────────────────────
+      GOOGLE_APPLICATION_CREDENTIALS: "/certs/prisma-airs-kong-sa.json"
+
+    volumes:
+      # TLS certs for Konnect mTLS + GCP SA key — mounted read-only
+      - ./certs:/certs:ro
+      # Custom Prisma AIRS interceptor plugin (Lua)
+      - ./Kong/custom-plugin:/usr/local/share/lua/5.1/kong/plugins/prisma-airs-intercept:ro
+
+    ports:
+      - "${GW_PORT:-8000}:8000"    # HTTP proxy
+      - "8443:8443"                 # HTTPS proxy
+
+    healthcheck:
+      test: ["CMD", "kong", "health"]
+      interval: 10s
+      timeout: 10s
+      retries: 10

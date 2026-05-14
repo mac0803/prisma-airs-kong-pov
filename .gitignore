@@ -1,0 +1,16 @@
+# Secrets — NEVER commit these
+.env
+certs/cluster.crt
+certs/cluster.key
+certs/*.json
+*-sa.json
+*.key
+*.pem
+
+# Temp files
+__pycache__/
+*.pyc
+.DS_Store
+/tmp/
+*.tmp
+deck-state-resolved-*.yaml

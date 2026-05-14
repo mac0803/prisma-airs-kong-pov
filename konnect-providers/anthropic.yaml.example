@@ -1,0 +1,53 @@
+# Anthropic (Claude) provider stub — merge into konnect-state.yaml.
+#
+# Required env vars:
+#   ANTHROPIC_API_KEY  — from https://console.anthropic.com/account/keys
+#
+# Usage: copy this service block into konnect-state.yaml under `services:`,
+# remove or disable the vertex-ai-gemini service, then run:
+#   bash deploy_pov.sh --skip-docker --skip-github
+
+services:
+- name: anthropic-claude
+  host: api.anthropic.com
+  port: 443
+  protocol: https
+  connect_timeout: 60000
+  read_timeout: 120000
+  write_timeout: 60000
+  enabled: true
+  tags: [llm, anthropic, claude, prisma-airs]
+  routes:
+  - name: anthropic-chat
+    paths:
+    - /llm/v1/chat
+    methods: [POST]
+    protocols: [http, https]
+    strip_path: false
+
+  plugins:
+  - name: ai-proxy
+    enabled: true
+    config:
+      route_type: llm/v1/chat
+      model:
+        provider: anthropic
+        name: claude-sonnet-4-6
+        options:
+          anthropic:
+            # anthropic-version header is required
+            anthropic_version: "2023-06-01"
+      auth:
+        header_name: x-api-key
+        header_value: "${ANTHROPIC_API_KEY}"
+
+  - name: prisma-airs-intercept
+    enabled: true
+    config:
+      api_key: ${AIRS_API_KEY}
+      profile_name: ${AIRS_PROFILE_NAME}
+      app_name: kong-anthropic
+      api_endpoint: ${AIRS_API_ENDPOINT:-https://service.api.aisecurity.paloaltonetworks.com/v1/scan/sync/request}
+      ssl_verify: false
+      timeout_ms: 10000
+      debug: false

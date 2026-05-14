@@ -1,0 +1,55 @@
+# Azure OpenAI provider stub — merge into konnect-state.yaml.
+#
+# Required env vars:
+#   AZURE_OPENAI_API_KEY     — from Azure Portal → your resource → Keys and Endpoint
+#   AZURE_OPENAI_RESOURCE    — your Azure resource name (e.g. my-openai-resource)
+#   AZURE_OPENAI_DEPLOYMENT  — your deployment name (e.g. gpt-4o)
+#   AZURE_OPENAI_API_VERSION — API version (e.g. 2024-02-01)
+#
+# Usage: copy this service block into konnect-state.yaml under `services:`,
+# remove or disable the vertex-ai-gemini service, then run:
+#   bash deploy_pov.sh --skip-docker --skip-github
+
+services:
+- name: azure-openai
+  host: "${AZURE_OPENAI_RESOURCE}.openai.azure.com"
+  port: 443
+  protocol: https
+  connect_timeout: 60000
+  read_timeout: 120000
+  write_timeout: 60000
+  enabled: true
+  tags: [llm, azure, openai, prisma-airs]
+  routes:
+  - name: azure-openai-chat
+    paths:
+    - /llm/v1/chat
+    methods: [POST]
+    protocols: [http, https]
+    strip_path: false
+
+  plugins:
+  - name: ai-proxy
+    enabled: true
+    config:
+      route_type: llm/v1/chat
+      model:
+        provider: azure
+        name: "${AZURE_OPENAI_DEPLOYMENT}"
+        options:
+          azure:
+            api_version: "${AZURE_OPENAI_API_VERSION:-2024-02-01}"
+      auth:
+        header_name: api-key
+        header_value: "${AZURE_OPENAI_API_KEY}"
+
+  - name: prisma-airs-intercept
+    enabled: true
+    config:
+      api_key: ${AIRS_API_KEY}
+      profile_name: ${AIRS_PROFILE_NAME}
+      app_name: kong-azure-openai
+      api_endpoint: ${AIRS_API_ENDPOINT:-https://service.api.aisecurity.paloaltonetworks.com/v1/scan/sync/request}
+      ssl_verify: false
+      timeout_ms: 10000
+      debug: false
